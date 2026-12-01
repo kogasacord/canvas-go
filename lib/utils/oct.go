@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"image/gif"
@@ -87,6 +86,9 @@ func (node *OctreeNode) IsLeaf() bool {
 }
 
 func (node *OctreeNode) GetLeafNodes() []*OctreeNode {
+    if node.IsLeaf() {
+        return []*OctreeNode{node}
+    }
     var leafNodes []*OctreeNode
     for _, child := range node.Children {
         if child != nil {
@@ -104,7 +106,7 @@ func (node *OctreeNode) GetNodesPixelCount() int {
     sumCount := node.PixelCount
     for _, child := range node.Children {
         if child != nil {
-            sumCount += child.PixelCount
+            sumCount += child.GetNodesPixelCount()
         }
     }
     return sumCount
@@ -156,6 +158,9 @@ func (node *OctreeNode) RemoveLeaves() int {
         }
 		node.Children[i] = nil;
     }
+    if result == 0 {
+        return 0
+    }
     return result - 1
 }
 
@@ -190,8 +195,9 @@ func (node *OctreeNode) GetColor() Color {
 func NewOctreeQuantizer() *OctreeQuantizer {
     quantizer := &OctreeQuantizer{
         Levels: make(map[int][]*OctreeNode),
+        Root:   &OctreeNode{Color: Color{0, 0, 0, 0}},
     }
-    quantizer.Root = NewOctreeNode(0, quantizer)
+    quantizer.AddLevelNode(-1, quantizer.Root)
     return quantizer
 }
 
@@ -211,8 +217,7 @@ func (quantizer *OctreeQuantizer) MakePalette(colorCount int) []Color {
     var palette []Color
     paletteIndex := 0
     leafCount := len(quantizer.GetLeaves())
-	fmt.Printf("Before removal, Length of leaves: %d\n", leafCount);
-    for level := MaxDepth - 1; level >= 0; level-- {
+    for level := MaxDepth - 1; level >= -1; level-- {
         if nodes, exists := quantizer.Levels[level]; exists {
             for _, node := range nodes {
                 leafCount -= node.RemoveLeaves()
@@ -227,7 +232,6 @@ func (quantizer *OctreeQuantizer) MakePalette(colorCount int) []Color {
         }
     }
 	leaves := quantizer.GetLeaves();
-	fmt.Printf("After removal, Length of leaves: %d\n", len(leaves));
     for _, node := range leaves {
         if paletteIndex >= colorCount {
             break
@@ -250,19 +254,28 @@ func (quantizer *OctreeQuantizer) ConvertRGBAToPalettedImage(img *image.RGBA, pa
 	paletted_image := image.NewPaletted(img.Rect, palette);
 	bounds := img.Bounds();
 
+	transparentIndex := 0
+	for i, c := range palette {
+		if _, _, _, a := c.RGBA(); a == 0 {
+			transparentIndex = i
+			break
+		}
+	}
+
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			i := y*img.Stride + x*4
+			i := img.PixOffset(x, y)
 			r := img.Pix[i+0]
 			g := img.Pix[i+1]
 			b := img.Pix[i+2]
 			a := img.Pix[i+3]
 			if a == 0 {
+				paletted_image.SetColorIndex(x, y, uint8(transparentIndex));
 				continue;
 			}
 
-			color := NewColor(int(r), int(g), int(b), int(a));
-			index := quantizer.GetPaletteIndex(color);
+			clr := NewColor(int(r), int(g), int(b), int(a));
+			index := quantizer.GetPaletteIndex(clr);
 			paletted_image.SetColorIndex(x, y, uint8(index));
 		}
 	}
@@ -304,7 +317,7 @@ func (q *OctreeQuantizer) AddSelectedColors(palette []Color) {
 
 func ConvertToColor(color color.Color) Color {
 	r, g, b, a := color.RGBA();
-	return NewColor(int(r), int(g), int(b), int(a));
+	return NewColor(int(r>>8), int(g>>8), int(b>>8), int(a>>8));
 }
 
 func ConvertToColorPalette(palette []Color) color.Palette {
