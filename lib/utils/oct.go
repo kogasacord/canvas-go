@@ -65,7 +65,19 @@ type OctreeQuantizer struct {
 	// this is probably to get what level the octree node is on.
     Levels map[int][]*OctreeNode
     Root   *OctreeNode
+
+	// caching to make dithering faster
+	// to take advantage of the limited palette
+	paletteCache []paletteCacheEntry
 }
+
+type paletteCacheEntry struct {
+	key   uint32
+	value int32
+}
+
+const paletteCacheBits = 16
+const paletteCacheSize = 1 << paletteCacheBits
 
 func NewColor(red, green, blue, alpha int) Color {
     return Color{Red: red, Green: green, Blue: blue, Alpha: alpha}
@@ -113,36 +125,50 @@ func (node *OctreeNode) GetNodesPixelCount() int {
 }
 
 func (node *OctreeNode) AddColor(color Color, level int, parent *OctreeQuantizer) {
-    if level >= MaxDepth {
-        node.Color.Red += color.Red
-        node.Color.Green += color.Green
-        node.Color.Blue += color.Blue
-        // node.Color.Alpha += color.Alpha
-        node.PixelCount++
-        return
+    node.AddColorCount(color, 1, level, parent)
+}
+
+// AddColorCount adds the same color `count` times.
+func (node *OctreeNode) AddColorCount(color Color, count int, level int, parent *OctreeQuantizer) {
+    for level < MaxDepth {
+        index := node.GetColorIndexForLevel(color, level)
+        child := node.Children[index]
+        if child == nil {
+            child = NewOctreeNode(level, parent)
+            node.Children[index] = child
+        }
+        node = child
+        level++
     }
-    index := node.GetColorIndexForLevel(color, level)
-	// the deref happens here!
-    if node.Children[index] == nil {
-        node.Children[index] = NewOctreeNode(level, parent)
-    }
-    node.Children[index].AddColor(color, level+1, parent)
+    node.Color.Red += color.Red * count
+    node.Color.Green += color.Green * count
+    node.Color.Blue += color.Blue * count
+    // node.Color.Alpha += color.Alpha * count
+    node.PixelCount += count
 }
 
 func (node *OctreeNode) GetPaletteIndex(color Color, level int) int {
-    if node.IsLeaf() {
-        return node.PaletteIndex
-    }
-    index := node.GetColorIndexForLevel(color, level)
-    if node.Children[index] != nil {
-        return node.Children[index].GetPaletteIndex(color, level+1)
-    }
-    for _, child := range node.Children {
-        if child != nil {
-            return child.GetPaletteIndex(color, level+1)
+    for {
+        if node.IsLeaf() {
+            return node.PaletteIndex
         }
+        index := node.GetColorIndexForLevel(color, level)
+        child := node.Children[index]
+        if child == nil {
+            // no exact child? just use the first one.
+            for _, candidate := range node.Children {
+                if candidate != nil {
+                    child = candidate
+                    break
+                }
+            }
+            if child == nil {
+                return 0
+            }
+        }
+        node = child
+        level++
     }
-    return 0
 }
 
 func (node *OctreeNode) RemoveLeaves() int {
@@ -242,11 +268,32 @@ func (quantizer *OctreeQuantizer) MakePalette(colorCount int) []Color {
             paletteIndex++
         }
     }
+
+    // reset cache for new palettes
+    quantizer.paletteCache = make([]paletteCacheEntry, paletteCacheSize)
     return palette
 }
 
+func (quantizer *OctreeQuantizer) AddColorCount(color Color, count int) {
+    quantizer.Root.AddColorCount(color, count, 0, quantizer)
+}
+
 func (quantizer *OctreeQuantizer) GetPaletteIndex(color Color) int {
-    return quantizer.Root.GetPaletteIndex(color, 0)
+    if quantizer.paletteCache == nil {
+        return quantizer.Root.GetPaletteIndex(color, 0)
+    }
+
+    key := uint32(color.Red)<<16 | uint32(color.Green)<<8 | uint32(color.Blue)
+    slot := (key * 2654435761) >> (32 - paletteCacheBits)
+    entry := &quantizer.paletteCache[slot]
+    if entry.key == key && entry.value != 0 {
+        return int(entry.value - 1)
+    }
+
+    index := quantizer.Root.GetPaletteIndex(color, 0)
+    entry.key = key
+    entry.value = int32(index + 1)
+    return index
 }
 
 // very slow on tight loops, do not use this in animated gifs.
@@ -283,18 +330,114 @@ func (quantizer *OctreeQuantizer) ConvertRGBAToPalettedImage(img *image.RGBA, pa
 	return paletted_image;
 }
 
-// extremely inefficient.
-func (q *OctreeQuantizer) AddColorsFromGIF(g *gif.GIF) {
-    for _, frame := range g.Image {
-        bounds := frame.Bounds()
-        for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-            for x := bounds.Min.X; x < bounds.Max.X; x++ {
-                r, g, b, a := frame.At(x, y).RGBA()
-                color := NewColor(int(r>>8), int(g>>8), int(b>>8), int(a>>8))
-                q.AddColor(color) // called every pixel in every frame!
+type colorCount struct {
+    color Color
+    count int
+}
+
+// ColorCounter counts colors across frames, one frame at a time.
+// AddScaledPaletted can count a resized frame without allocating it.
+type ColorCounter struct {
+    ordered     []colorCount
+    seen        map[uint32]int
+    indexCounts [256]int
+    firstOrder  [256]uint8
+    weightX     []int
+}
+
+func NewColorCounter() *ColorCounter {
+    return &ColorCounter{
+        ordered: make([]colorCount, 0, 256),
+        seen:    make(map[uint32]int, 256),
+    }
+}
+
+// AddPaletted counts the colors in one frame.
+func (c *ColorCounter) AddPaletted(frame *image.Paletted) {
+    c.AddScaledPaletted(frame, 1)
+}
+
+// AddScaledPaletted counts a frame as if it was resized by scale.
+// it does the same counting as resizing first, without allocating the frame.
+func (c *ColorCounter) AddScaledPaletted(frame *image.Paletted, scale float64) {
+    bounds := frame.Bounds()
+    if bounds.Empty() {
+        return
+    }
+
+    newBounds := scaledFrameBounds(bounds, scale)
+    oldWidth, oldHeight := bounds.Dx(), bounds.Dy()
+    newWidth, newHeight := newBounds.Dx(), newBounds.Dy()
+
+    // how many resized pixels each source column/row turns into.
+    if cap(c.weightX) < oldWidth {
+        c.weightX = make([]int, oldWidth)
+    } else {
+        c.weightX = c.weightX[:oldWidth]
+    }
+    for x := 0; x < oldWidth; x++ {
+        c.weightX[x] = ceilDiv((x+1)*newWidth, oldWidth) - ceilDiv(x*newWidth, oldWidth)
+    }
+
+    orderLen := 0
+    for y := 0; y < oldHeight; y++ {
+        weightY := ceilDiv((y+1)*newHeight, oldHeight) - ceilDiv(y*newHeight, oldHeight)
+        start := frame.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+        row := frame.Pix[start : start+oldWidth]
+        for x, index := range row {
+            weight := c.weightX[x] * weightY
+            if weight == 0 {
+                continue
             }
+            if c.indexCounts[index] == 0 {
+                c.firstOrder[orderLen] = index
+                orderLen++
+            }
+            c.indexCounts[index] += weight
         }
     }
+
+    for i := 0; i < orderLen; i++ {
+        index := c.firstOrder[i]
+        count := c.indexCounts[index]
+        c.indexCounts[index] = 0
+
+        if int(index) >= len(frame.Palette) {
+            continue
+        }
+        r, g, b, _ := frame.Palette[index].RGBA()
+        red, green, blue := int(r>>8), int(g>>8), int(b>>8)
+        key := uint32(red)<<16 | uint32(green)<<8 | uint32(blue)
+        if position, ok := c.seen[key]; ok {
+            c.ordered[position].count += count
+        } else {
+            c.seen[key] = len(c.ordered)
+            c.ordered = append(c.ordered, colorCount{
+                color: NewColor(red, green, blue, 255),
+                count: count,
+            })
+        }
+    }
+}
+
+func ceilDiv(a, b int) int {
+    return (a + b - 1) / b
+}
+
+// AddTo adds the counted colors to the quantizer.
+func (c *ColorCounter) AddTo(q *OctreeQuantizer) {
+    for _, entry := range c.ordered {
+        q.AddColorCount(entry.color, entry.count)
+    }
+}
+
+// AddColorsFromGIF counts colors first then adds each one once
+func (q *OctreeQuantizer) AddColorsFromGIF(g *gif.GIF) {
+    counter := NewColorCounter()
+    for _, frame := range g.Image {
+        counter.AddPaletted(frame)
+    }
+    counter.AddTo(q)
 }
 
 func (q *OctreeQuantizer) AddColorsFromImage(img image.Image) {
