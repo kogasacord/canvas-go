@@ -4,9 +4,13 @@ a rewrite of Kogasa's original canvas, used to make quotes.
 
 this project contains a handmade octree-based color quantizer to be used in GIFs.
 
-it implements:
+gif support implements:
 
-- variable palette color numbers
+- variable palette sizes
+- sierra error-diffusion dithering
+- respects GIF disposal modes while compositing frames
+- upscales GIFs to 300x300+ while maintaining aspect ratio
+- reusing scratch buffers to use less memory
 
 ## benchmarks
 
@@ -20,3 +24,7 @@ for the gifs:
 | minimalist | test.gif         | 10     | 320x293 | 328x300 | 62.381ms   | 6.238ms   | 8.4 MB   |
 | classic    | umamusume-sd.gif | 14     | 498x498 | 498x498 | 269.858ms  | 19.276ms  | 23.3 MB  |
 | minimalist | umamusume-sd.gif | 14     | 498x498 | 498x498 | 200.237ms  | 14.303ms  | 23.7 MB  |
+
+## todo:
+
+- should support downloading tenor/discord.cdn/giphy/klipy gifs.
