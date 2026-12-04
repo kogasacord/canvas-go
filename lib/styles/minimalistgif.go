@@ -32,7 +32,7 @@ func ModifyMinimalistGif(src *gif.GIF, font *font.Face, text string) *gif.GIF {
 	} else {
 		quantizer.AddColorsFromGIF(src)
 	}
-    colorCount := 256;
+    colorCount := 16;
 	palette := quantizer.MakePalette(colorCount)
 	colorPalette := utils.ConvertToColorPalette(palette);
 

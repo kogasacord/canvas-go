@@ -41,7 +41,7 @@ func ModifyClassicGif(
 	} else {
 		gifQuantizer.AddColorsFromGIF(src);
 	}
-	paletteColors := gifQuantizer.MakePalette(255);
+	paletteColors := gifQuantizer.MakePalette(16);
 	colorPalette := utils.ConvertToColorPalette(paletteColors);
 
 	transparentColor := color.RGBA{0, 0, 0, 0};
