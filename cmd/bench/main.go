@@ -109,7 +109,7 @@ func main() {
 		},
 	}
 
-	fmt.Printf("%-11s %-24s %6s %10s %10s %12s %12s\n", "style", "gif", "frames", "size", "avg", "per-frame", "alloc/op")
+	fmt.Printf("%-11s %-24s %6s %10s %10s %10s %12s %12s\n", "style", "gif", "frames", "size", "resized", "avg", "per-frame", "alloc/op")
 
 	for _, name := range names {
 		path := filepath.Join(*dirFlag, name)
@@ -119,6 +119,8 @@ func main() {
 			frameCount = 1
 		}
 		size := fmt.Sprintf("%dx%d", meta.Config.Width, meta.Config.Height)
+		resizedWidth, resizedHeight, _, _ := utils.GIFMinScale(meta, utils.MinGIFSize, utils.MinGIFSize)
+		resizedSize := fmt.Sprintf("%dx%d", resizedWidth, resizedHeight)
 
 		for _, styleName := range selected {
 			fn := funcs[styleName]
@@ -157,11 +159,12 @@ func main() {
 
 			avg := elapsed / time.Duration(*iterationsFlag)
 			perFrame := avg / time.Duration(frameCount)
-			fmt.Printf("%-11s %-24s %6d %10s %10s %12s %12s\n",
+			fmt.Printf("%-11s %-24s %6d %10s %10s %10s %12s %12s\n",
 				styleName,
 				name,
 				len(meta.Image),
 				size,
+				resizedSize,
 				avg.Round(time.Microsecond),
 				perFrame.Round(time.Microsecond),
 				formatBytes(allocated/uint64(*iterationsFlag)),
